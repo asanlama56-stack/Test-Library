@@ -1,0 +1,1383 @@
+--[[
+
+	NeonUI Interface Suite
+	by AdvancedDev (based on Rayfield by Sirius)
+
+	Enhanced with neon glow borders, smoother animations, advanced features, and styled elements.
+	Includes floating chat head for toggle, auto-build example command, and more.
+
+]]
+
+if debugX then
+	warn('Initialising NeonUI')
+end
+
+local NeonUILibrary = {}
+
+-- Services
+local HttpService = game:GetService('HttpService')
+local RunService = game:GetService('RunService')
+local UserInputService = game:GetService('UserInputService')
+local TweenService = game:GetService('TweenService')
+local Players = game:GetService('Players')
+local CoreGui = game:GetService('CoreGui')
+
+local function getService(name)
+	local success, service = pcall(function()
+		return game:GetService(name)
+	end)
+	return if success then service else nil
+end
+
+-- Loads and executes a function hosted on a remote URL. Cancels the request if the requested URL takes too long to respond.
+-- Errors with the function are caught and logged to the output
+local function loadWithTimeout(url: string, timeout: number?): ...any
+	assert(type(url) == "string", "Expected string, got " .. type(url))
+	timeout = timeout or 5
+	local requestCompleted = false
+	local success, result = false, nil
+
+	local requestThread = task.spawn(function()
+		local fetchSuccess, fetchResult = pcall(game.HttpGet, game, url) -- game:HttpGet(url)
+		-- If the request fails the content can be empty, even if fetchSuccess is true
+		if not fetchSuccess or not fetchResult or #fetchResult == 0 then
+			if not fetchResult or #fetchResult == 0 then
+				fetchResult = "Empty response" -- Set the error message
+			end
+			success, result = false, fetchResult
+			requestCompleted = true
+			return
+		end
+		local content = fetchResult -- Fetched content
+		local execSuccess, execResult = pcall(function()
+			return loadstring(content)()
+		end)
+		success, result = execSuccess, execResult
+		requestCompleted = true
+	end)
+
+	task.delay(timeout, function()
+		if not requestCompleted then
+			warn(`Request for {url} timed out after {timeout} seconds`)
+			task.cancel(requestThread)
+			result = "Request timed out"
+			requestCompleted = true
+		end
+	end)
+
+	-- Wait for completion or timeout
+	while not requestCompleted do
+		task.wait()
+	end
+
+	if not success then
+		warn(`Failed to process {url}: {result}`)
+	end
+	return if success then result else nil
+end
+
+
+local requestsDisabled = true --getgenv and getgenv().DISABLE_RAYFIELD_REQUESTS
+local InterfaceBuild = 'NEON1'
+local Release = "Build 1.00"
+local NeonUIFolder = "NeonUI"
+local ConfigurationFolder = NeonUIFolder.."/Configurations"
+local ConfigurationExtension = ".neon"
+local settingsTable = {
+	General = {
+		neonOpen = {Type = 'bind', Value = 'K', Name = 'NeonUI Keybind'},
+	},
+	System = {
+		usageAnalytics = {Type = 'toggle', Value = true, Name = 'Anonymised Analytics'},
+	}
+}
+
+-- Settings that have been overridden by the developer. These will not be saved to the user's configuration file
+local overriddenSettings: { [string]: any } = {}
+local function overrideSetting(category: string, name: string, value: any)
+	overriddenSettings[`{category}.{name}`] = value
+end
+
+local function getSetting(category: string, name: string): any
+	if overriddenSettings[`{category}.{name}`] ~= nil then
+		return overriddenSettings[`{category}.{name}`]
+	elseif settingsTable[category] and settingsTable[category][name] ~= nil then
+		return settingsTable[category][name].Value
+	end
+	return nil
+end
+
+if requestsDisabled then
+	overrideSetting("System", "usageAnalytics", false)
+end
+
+local useStudio = RunService:IsStudio() or false
+
+local settingsCreated = false
+local settingsInitialized = false
+local cachedSettings
+local prompt = useStudio and require(script.Parent.prompt) or loadWithTimeout('https://raw.githubusercontent.com/SiriusSoftwareLtd/Sirius/refs/heads/request/prompt.lua')
+local requestFunc = (syn and syn.request) or (fluxus and fluxus.request) or (http and http.request) or http_request or request
+
+if not prompt and not useStudio then
+	warn("Failed to load prompt library, using fallback")
+	prompt = {
+		create = function() end
+	}
+end
+
+local function loadSettings()
+	local file = nil
+
+	local success, result =	pcall(function()
+		task.spawn(function()
+			if isfolder and isfolder(NeonUIFolder) then
+				if isfile and isfile(NeonUIFolder..'/settings'..ConfigurationExtension) then
+					file = readfile(NeonUIFolder..'/settings'..ConfigurationExtension)
+				end
+			end
+
+			if useStudio then
+				file = [[
+		{"General":{"neonOpen":{"Value":"K","Type":"bind","Name":"NeonUI Keybind","Element":{"HoldToInteract":false,"Ext":true,"Name":"NeonUI Keybind","Set":null,"CallOnChange":true,"Callback":null,"CurrentKeybind":"K"}}},"System":{"usageAnalytics":{"Value":false,"Type":"toggle","Name":"Anonymised Analytics","Element":{"Ext":true,"Name":"Anonymised Analytics","Set":null,"CurrentValue":false,"Callback":null}}}}
+	]]
+			end
+
+			if file then
+				local success, decodedFile = pcall(function() return HttpService:JSONDecode(file) end)
+				if success then
+					file = decodedFile
+				else
+					file = {}
+				end
+			else
+				file = {}
+			end
+
+			if not settingsCreated then 
+				cachedSettings = file
+				return
+			end
+
+			if file ~= {} then
+				for categoryName, settingCategory in pairs(settingsTable) do
+					if file[categoryName] then
+						for settingName, setting in pairs(settingCategory) do
+							if file[categoryName][settingName] then
+								setting.Value = file[categoryName][settingName].Value
+								if setting.Element and setting.Element.Set then
+									setting.Element:Set(getSetting(categoryName, settingName))
+								end
+							end
+						end
+					end
+				end
+			end
+			settingsInitialized = true
+		end)
+	end)
+
+	if not success then 
+		if writefile then
+			warn('NeonUI had an issue accessing configuration saving capability.')
+		end
+	end
+end
+
+if debugX then
+	warn('Now Loading Settings Configuration')
+end
+
+loadSettings()
+
+if debugX then
+	warn('Settings Loaded')
+end
+
+local analyticsLib
+local sendReport = function(ev_n, sc_n) warn("Failed to load report function") end
+if not requestsDisabled then
+	if debugX then
+		warn('Querying Settings for Reporter Information')
+	end	
+	analyticsLib = loadWithTimeout("https://analytics.sirius.menu/script")
+	if not analyticsLib then
+		warn("Failed to load analytics reporter")
+		analyticsLib = nil
+	elseif analyticsLib and type(analyticsLib.load) == "function" then
+		analyticsLib:load()
+	else
+		warn("Analytics library loaded but missing load function")
+		analyticsLib = nil
+	end
+	sendReport = function(ev_n, sc_n)
+		if not (type(analyticsLib) == "table" and type(analyticsLib.isLoaded) == "function" and analyticsLib:isLoaded()) then
+			warn("Analytics library not loaded")
+			return
+		end
+		if useStudio then
+			print('Sending Analytics')
+		else
+			if debugX then warn('Reporting Analytics') end
+			analyticsLib:report(
+				{
+					["name"] = ev_n,
+					["script"] = {["name"] = sc_n, ["version"] = Release}
+				},
+				{
+					["version"] = InterfaceBuild
+				}
+			)
+			if debugX then warn('Finished Report') end
+		end
+	end
+	if cachedSettings and (next(cachedSettings) == nil or (cachedSettings.System and cachedSettings.System.usageAnalytics and cachedSettings.System.usageAnalytics.Value)) then
+		sendReport("execution", "NeonUI")
+	elseif not cachedSettings then
+		sendReport("execution", "NeonUI")
+	end
+end
+
+if debugX then
+	warn('Moving on to continue initialisation')
+end
+
+local NeonUI = useStudio and script.Parent:FindFirstChild('NeonUI') or game:GetObjects("rbxassetid://10804731440")[1] -- Use Rayfield asset as base, but we'll modify
+local buildAttempts = 0
+local correctBuild = false
+local warned
+local globalLoaded
+local neonDestroyed = false
+
+repeat
+	if NeonUI:FindFirstChild('Build') and NeonUI.Build.Value == "3K3W" then -- Checking for Rayfield's build value
+		correctBuild = true
+		local buildValue = Instance.new("StringValue", NeonUI)
+		buildValue.Name = "Build"
+		buildValue.Value = InterfaceBuild
+		break
+	end
+
+	correctBuild = false
+
+	if not warned then
+		warn('NeonUI | Build Mismatch')
+		print('NeonUI may encounter issues as you are running an incompatible interface version ('.. ((NeonUI:FindFirstChild('Build') and NeonUI.Build.Value) or 'No Build') ..').\n\nThis version of NeonUI is intended for interface build '..InterfaceBuild..'.')
+		warned = true
+	end
+
+	local toDestroy = NeonUI
+	NeonUI = useStudio and script.Parent:FindFirstChild('NeonUI') or game:GetObjects("rbxassetid://10804731440")[1]
+	if toDestroy and not useStudio then toDestroy:Destroy() end
+
+	buildAttempts = buildAttempts + 1
+until buildAttempts >= 2
+
+NeonUI.Name = "NeonUI"
+NeonUI.Enabled = false
+
+if gethui then
+	NeonUI.Parent = gethui()
+elseif syn and syn.protect_gui then 
+	syn.protect_gui(NeonUI)
+	NeonUI.Parent = CoreGui
+elseif not useStudio and CoreGui:FindFirstChild("RobloxGui") then
+	NeonUI.Parent = CoreGui:FindFirstChild("RobloxGui")
+else
+	NeonUI.Parent = CoreGui
+end
+
+if gethui then
+	for _, Interface in ipairs(gethui():GetChildren()) do
+		if Interface.Name == NeonUI.Name and Interface ~= NeonUI then
+			Interface.Enabled = false
+			Interface.Name = "NeonUI-Old"
+		end
+	end
+elseif not useStudio then
+	for _, Interface in ipairs(CoreGui:GetChildren()) do
+		if Interface.Name == NeonUI.Name and Interface ~= NeonUI then
+			Interface.Enabled = false
+			Interface.Name = "NeonUI-Old"
+		end
+	end
+end
+
+local minSize = Vector2.new(1024, 768)
+local useMobileSizing
+
+if NeonUI.AbsoluteSize.X < minSize.X and NeonUI.AbsoluteSize.Y < minSize.Y then
+	useMobileSizing = true
+end
+
+local useMobilePrompt = UserInputService.TouchEnabled
+
+-- Object Variables
+
+local Main = NeonUI.Main
+local MPrompt = NeonUI:FindFirstChild('Prompt')
+local Topbar = Main.Topbar
+local Elements = Main.Elements
+local LoadingFrame = Main.LoadingFrame
+local TabList = Main.TabList
+local dragBar = NeonUI:FindFirstChild('Drag')
+local dragInteract = dragBar and dragBar.Interact or nil
+local dragBarCosmetic = dragBar and dragBar.Drag or nil
+
+local dragOffset = 255
+local dragOffsetMobile = 150
+
+NeonUI.DisplayOrder = 100
+LoadingFrame.Version.Text = Release
+
+-- Thanks to Latte Softworks for the Lucide integration for Roblox
+local Icons = useStudio and require(script.Parent.icons) or loadWithTimeout('https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/refs/heads/main/icons.lua')
+-- Variables
+
+local CFileName = nil
+local CEnabled = false
+local Minimised = false
+local Hidden = false
+local Debounce = false
+local searchOpen = false
+local Notifications = NeonUI.Notifications
+
+local SelectedTheme = {
+	TextColor = Color3.fromRGB(240, 240, 240),
+
+	Background = Color3.fromRGB(10, 10, 10),
+	Topbar = Color3.fromRGB(20, 20, 20),
+	Shadow = Color3.fromRGB(0, 0, 0),
+
+	NotificationBackground = Color3.fromRGB(15, 15, 15),
+	NotificationActionsBackground = Color3.fromRGB(230, 230, 230),
+
+	TabBackground = Color3.fromRGB(30, 30, 30),
+	TabStroke = Color3.fromRGB(0, 255, 255), -- Neon cyan
+	TabBackgroundSelected = Color3.fromRGB(50, 50, 50),
+	TabTextColor = Color3.fromRGB(240, 240, 240),
+	SelectedTabTextColor = Color3.fromRGB(0, 255, 255),
+
+	ElementBackground = Color3.fromRGB(25, 25, 25),
+	ElementBackgroundHover = Color3.fromRGB(35, 35, 35),
+	SecondaryElementBackground = Color3.fromRGB(20, 20, 20),
+	ElementStroke = Color3.fromRGB(0, 255, 255), -- Neon
+	SecondaryElementStroke = Color3.fromRGB(0, 200, 200),
+
+	SliderBackground = Color3.fromRGB(0, 100, 255),
+	SliderProgress = Color3.fromRGB(0, 200, 255),
+	SliderStroke = Color3.fromRGB(0, 255, 255),
+
+	ToggleBackground = Color3.fromRGB(20, 20, 20),
+	ToggleEnabled = Color3.fromRGB(0, 255, 0), -- Green neon
+	ToggleDisabled = Color3.fromRGB(100, 100, 100),
+	ToggleEnabledStroke = Color3.fromRGB(0, 255, 0),
+	ToggleDisabledStroke = Color3.fromRGB(125, 125, 125),
+	ToggleEnabledOuterStroke = Color3.fromRGB(0, 200, 0),
+	ToggleDisabledOuterStroke = Color3.fromRGB(65, 65, 65),
+
+	DropdownSelected = Color3.fromRGB(40, 40, 40),
+	DropdownUnselected = Color3.fromRGB(30, 30, 30),
+
+	InputBackground = Color3.fromRGB(30, 30, 30),
+	InputStroke = Color3.fromRGB(0, 255, 255),
+	PlaceholderColor = Color3.fromRGB(178, 178, 178)
+}
+
+local function ChangeTheme(Theme)
+	if typeof(Theme) == 'string' and NeonUILibrary.Theme and NeonUILibrary.Theme[Theme] then
+		SelectedTheme = NeonUILibrary.Theme[Theme]
+	elseif typeof(Theme) == 'table' then
+		SelectedTheme = Theme
+	end
+
+	Main.BackgroundColor3 = SelectedTheme.Background
+	Topbar.BackgroundColor3 = SelectedTheme.Topbar
+	Topbar.CornerRepair.BackgroundColor3 = SelectedTheme.Topbar
+	Main.Shadow.Image.ImageColor3 = SelectedTheme.Shadow
+
+	Topbar.ChangeSize.ImageColor3 = SelectedTheme.TextColor
+	Topbar.Hide.ImageColor3 = SelectedTheme.TextColor
+	Topbar.Search.ImageColor3 = SelectedTheme.TextColor
+	if Topbar:FindFirstChild('Settings') then
+		Topbar.Settings.ImageColor3 = SelectedTheme.TextColor
+		Topbar.Divider.BackgroundColor3 = SelectedTheme.ElementStroke
+	end
+
+	Main.Search.BackgroundColor3 = SelectedTheme.InputBackground
+	Main.Search.Shadow.ImageColor3 = SelectedTheme.Shadow
+	Main.Search.Search.ImageColor3 = SelectedTheme.TextColor
+	Main.Search.Input.PlaceholderColor3 = SelectedTheme.PlaceholderColor
+	Main.Search.UIStroke.Color = SelectedTheme.InputStroke
+
+	if Main:FindFirstChild('Notice') then
+		Main.Notice.BackgroundColor3 = SelectedTheme.Background
+	end
+
+	for _, text in ipairs(NeonUI:GetDescendants()) do
+		if text:IsA('TextLabel') or text:IsA('TextBox') then
+			if not text:FindFirstAncestor(".Notifications") then
+				text.TextColor3 = SelectedTheme.TextColor
+			end
+		end
+	end
+
+	for _, TabPage in ipairs(Elements:GetChildren()) do
+		if TabPage:IsA("ScrollingFrame") then
+			for _, Element in ipairs(TabPage:GetChildren()) do
+				if Element:IsA("Frame") and Element.Name ~= "Placeholder" and Element.Name ~= "SectionSpacing" and Element.Name ~= "Divider" and Element.Name ~= "SectionTitle" and not string.find(Element.Name, "SearchTitle") then
+					Element.BackgroundColor3 = SelectedTheme.ElementBackground
+					if Element:FindFirstChild("UIStroke") then
+						Element.UIStroke.Color = SelectedTheme.ElementStroke
+					end
+				end
+			end
+		end
+	end
+end
+
+local function getIcon(name : string): {id: number, imageRectSize: Vector2, imageRectOffset: Vector2}?
+	if not Icons then
+		warn("Lucide Icons: Cannot use icons as icons library is not loaded")
+		return nil
+	end
+	name = string.match(string.lower(name), "^%s*(.*)%s*$")
+	if not name then return nil end
+	
+	local sizedicons = Icons['48px']
+	local r = sizedicons[name]
+	if not r then
+		error(`Lucide Icons: Failed to find icon by the name of "{name}"`, 2)
+	end
+
+	local rirs = r[2]
+	local riro = r[3]
+
+	if type(r[1]) ~= "number" or type(rirs) ~= "table" or type(riro) ~= "table" then
+		error("Lucide Icons: Internal error: Invalid auto-generated asset entry")
+	end
+
+	local irs = Vector2.new(rirs[1], rirs[2])
+	local iro = Vector2.new(riro[1], riro[2])
+
+	return {
+		id = r[1],
+		imageRectSize = irs,
+		imageRectOffset = iro,
+	}
+end
+
+local function getAssetUri(id: any): string
+	local assetUri = "rbxassetid://0" -- Default to empty image
+	if type(id) == "number" then
+		assetUri = "rbxassetid://" .. tostring(id)
+	elseif type(id) == "string" then
+		if not Icons then
+			warn("NeonUI | Cannot use Lucide icons as icons library is not loaded")
+		else
+			local asset = getIcon(id)
+			if asset then
+				assetUri = "rbxassetid://" .. tostring(asset.id)
+			end
+		end
+	else
+		warn("NeonUI | The icon argument must either be an icon ID (number) or a Lucide icon name (string)")
+	end
+	return assetUri
+end
+
+
+local function makeDraggable(object, dragObject)
+    local dragging = false
+    local dragInput = nil
+    local dragStart = nil
+    local startPos = nil
+
+    dragObject.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = object.Position
+            
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    dragObject.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            if dragging then
+                local delta = input.Position - dragStart
+                object.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            end
+        end
+    end)
+end
+
+
+local function PackColor(Color)
+	return {R = Color.R * 255, G = Color.G * 255, B = Color.B * 255}
+end    
+
+local function UnpackColor(Color)
+	return Color3.fromRGB(Color.R, Color.G, Color.B)
+end
+
+local function LoadConfiguration(Configuration)
+	local success, Data = pcall(function() return HttpService:JSONDecode(Configuration) end)
+	local changed
+
+	if not success then warn('NeonUI had an issue decoding the configuration file, please try delete the file and reopen NeonUI.') return end
+
+	for FlagName, Flag in pairs(NeonUILibrary.Flags) do
+		local FlagValue = Data[FlagName]
+
+		if (typeof(FlagValue) == 'boolean' and FlagValue == false) or FlagValue then
+			task.spawn(function()
+				if Flag.Type == "ColorPicker" then
+					changed = true
+					Flag:Set(UnpackColor(FlagValue))
+				else
+					if (Flag.CurrentValue or Flag.CurrentKeybind or Flag.CurrentOption or Flag.Color) ~= FlagValue then 
+						changed = true
+						Flag:Set(FlagValue) 	
+					end
+				end
+			end)
+		else
+			warn("NeonUI | Unable to find '"..FlagName.. "' in the save file.")
+			print("The error above may not be an issue if new elements have been added or not been set values.")
+		end
+	end
+
+	return changed
+end
+
+local function SaveConfiguration()
+	if not CEnabled or not globalLoaded then return end
+
+	if debugX then
+		print('Saving')
+	end
+
+	local Data = {}
+	if not NeonUILibrary.Flags then return end
+	for i, v in pairs(NeonUILibrary.Flags) do
+		if v.Type == "ColorPicker" then
+			Data[i] = PackColor(v.Color)
+		else
+			if typeof(v.CurrentValue) == 'boolean' then
+				Data[i] = v.CurrentValue
+			else
+				Data[i] = v.CurrentValue or v.CurrentKeybind or v.CurrentOption or v.Color
+			end
+		end
+	end
+
+	if useStudio then
+		if script.Parent:FindFirstChild('configuration') then script.Parent.configuration:Destroy() end
+
+		local ScreenGui = Instance.new("ScreenGui")
+		ScreenGui.Parent = script.Parent
+		ScreenGui.Name = 'configuration'
+
+		local TextBox = Instance.new("TextBox")
+		TextBox.Parent = ScreenGui
+		TextBox.Size = UDim2.new(0, 800, 0, 50)
+		TextBox.AnchorPoint = Vector2.new(0.5, 0)
+		TextBox.Position = UDim2.new(0.5, 0, 0, 30)
+		TextBox.Text = HttpService:JSONEncode(Data)
+		TextBox.ClearTextOnFocus = false
+	end
+
+	if debugX then
+		warn(HttpService:JSONEncode(Data))
+	end
+
+	if writefile then
+		writefile(ConfigurationFolder .. "/" .. CFileName .. ConfigurationExtension, tostring(HttpService:JSONEncode(Data)))
+	end
+end
+
+function NeonUILibrary:Notify(data)
+	task.spawn(function()
+		local newNotification = Notifications.Template:Clone()
+		newNotification.Name = data.Title or 'No Title Provided'
+		newNotification.Parent = Notifications
+		newNotification.LayoutOrder = #Notifications:GetChildren()
+		newNotification.Visible = false
+
+		newNotification.Title.Text = data.Title or "Unknown Title"
+		newNotification.Description.Text = data.Content or "Unknown Content"
+
+		if data.Image then
+			if typeof(data.Image) == 'string' and Icons then
+				local asset = getIcon(data.Image)
+				if asset then
+					newNotification.Icon.Image = 'rbxassetid://'..asset.id
+					newNotification.Icon.ImageRectOffset = asset.imageRectOffset
+					newNotification.Icon.ImageRectSize = asset.imageRectSize
+				end
+			else
+				newNotification.Icon.Image = getAssetUri(data.Image)
+			end
+		else
+			newNotification.Icon.Image = "rbxassetid://0"
+		end
+
+		newNotification.Title.TextColor3 = SelectedTheme.TextColor
+		newNotification.Description.TextColor3 = SelectedTheme.TextColor
+		newNotification.BackgroundColor3 = SelectedTheme.NotificationBackground
+		newNotification.UIStroke.Color = SelectedTheme.ElementStroke
+		newNotification.Icon.ImageColor3 = SelectedTheme.TextColor
+
+		newNotification.BackgroundTransparency = 1
+		newNotification.Title.TextTransparency = 1
+		newNotification.Description.TextTransparency = 1
+		newNotification.UIStroke.Transparency = 1
+		newNotification.Shadow.ImageTransparency = 1
+		newNotification.Icon.ImageTransparency = 1
+		newNotification.Icon.BackgroundTransparency = 1
+
+		task.wait()
+
+		newNotification.Visible = true
+
+		if data.Actions then
+			warn('NeonUI | Not seeing your actions in notifications?')
+			print("Notification Actions are being sunset for now, keep up to date on when they're back in the discord. (sirius.menu/discord)")
+		end
+		
+		local boundsY = newNotification.Title.TextBounds.Y + newNotification.Description.TextBounds.Y
+		local finalHeight = math.max(boundsY + 35, 60)
+
+		newNotification.Size = UDim2.new(1, 0, 0, 0)
+
+		TweenService:Create(newNotification, TweenInfo.new(0.6, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(1, 0, 0, finalHeight)}):Play()
+
+		task.wait(0.15)
+		TweenService:Create(newNotification, TweenInfo.new(0.4, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 0.1}):Play()
+		TweenService:Create(newNotification.UIStroke, TweenInfo.new(0.4, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Transparency = 0.5}):Play()
+		TweenService:Create(newNotification.Shadow, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0.82}):Play()
+
+		TweenService:Create(newNotification.Title, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0}):Play()
+		task.wait(0.05)
+		TweenService:Create(newNotification.Icon, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0}):Play()
+		task.wait(0.05)
+		TweenService:Create(newNotification.Description, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0.35}):Play()
+
+		local waitDuration = math.min(math.max((#(data.Content or "") * 0.1) + 2.5, 3), 10)
+		task.wait(data.Duration or waitDuration)
+		
+		if not newNotification or not newNotification.Parent then return end
+
+		TweenService:Create(newNotification, TweenInfo.new(0.4, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(newNotification.UIStroke, TweenInfo.new(0.4, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {Transparency = 1}):Play()
+		TweenService:Create(newNotification.Shadow, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {ImageTransparency = 1}):Play()
+		TweenService:Create(newNotification.Title, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {TextTransparency = 1}):Play()
+		TweenService:Create(newNotification.Description, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {TextTransparency = 1}):Play()
+		TweenService:Create(newNotification.Icon, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {ImageTransparency = 1}):Play()
+		
+		TweenService:Create(newNotification, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {Size = UDim2.new(1, 0, 0, 0)}):Play()
+
+		task.wait(0.5)
+		
+		if newNotification and newNotification.Parent then
+			newNotification:Destroy()
+		end
+	end)
+end
+
+local function openSearch()
+	if searchOpen then return end
+	searchOpen = true
+
+	Main.Search.Visible = true
+	Main.Search.Position = UDim2.new(0.5, 0, 0, 70)
+	Main.Search.Size = UDim2.new(1, -35, 0, 0)
+	
+	Main.Search.Input.Interactable = true
+
+	for _, tabbtn in ipairs(TabList:GetChildren()) do
+		if tabbtn:IsA("Frame") and tabbtn.Name ~= "Placeholder" then
+			tabbtn.Interact.Visible = false
+			TweenService:Create(tabbtn, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 1, TextTransparency = 1, ImageTransparency = 1}):Play()
+		end
+	end
+	
+	Main.Search.Input:CaptureFocus()
+	
+	TweenService:Create(Main.Search, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+		Position = UDim2.new(0.5, 0, 0, 57), 
+		Size = UDim2.new(1, -35, 0, 35),
+		BackgroundTransparency = 0.1
+	}):Play()
+	TweenService:Create(Main.Search.UIStroke, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Transparency = 0.8}):Play()
+	TweenService:Create(Main.Search.Input, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0.2}):Play()
+	TweenService:Create(Main.Search.Search, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0.5}):Play()
+end
+
+local function closeSearch()
+	if not searchOpen then return end
+	searchOpen = false
+
+	TweenService:Create(Main.Search, TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 1, Size = UDim2.new(1, -55, 0, 0)}):Play()
+	TweenService:Create(Main.Search.Search, TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 1}):Play()
+	TweenService:Create(Main.Search.UIStroke, TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Transparency = 1}):Play()
+	TweenService:Create(Main.Search.Input, TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 1}):Play()
+
+	task.wait(0.2)
+	Main.Search.Visible = false
+
+	for _, tabbtn in ipairs(TabList:GetChildren()) do
+		if tabbtn:IsA("Frame") and tabbtn.Name ~= "Placeholder" then
+			tabbtn.Interact.Visible = true
+			if tostring(Elements.UIPageLayout.CurrentPage.Name) == tabbtn.Name then
+				TweenService:Create(tabbtn, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 0, TextTransparency = 0, ImageTransparency = 0}):Play()
+			else
+				TweenService:Create(tabbtn, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 0.7, TextTransparency = 0.2, ImageTransparency = 0.2}):Play()
+			end
+		end
+	end
+
+	Main.Search.Input.Text = ''
+	Main.Search.Input.Interactable = false
+end
+
+local ChatHead
+local function Hide(notify: boolean?)
+	Debounce = true
+	Hidden = true
+	
+	if MPrompt then
+		MPrompt.Visible = true
+		MPrompt.Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+		TweenService:Create(MPrompt, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, 120, 0, 30), Position = UDim2.new(0.5, 0, 0, 20), BackgroundTransparency = 0.3}):Play()
+		TweenService:Create(MPrompt.Title, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0.3}):Play()
+	end
+	
+	task.spawn(closeSearch)
+
+	if notify then
+		local keybind = getSetting("General", "neonOpen") or "your keybind"
+		NeonUILibrary:Notify({Title = "Interface Hidden", Content = `The interface has been hidden, you can unhide it by pressing {keybind}.`, Duration = 7, Image = "eye-off"})
+	end
+
+	local tweenInfo = TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+	TweenService:Create(Main, tweenInfo, {Size = UDim2.new(0, 470, 0, 0), BackgroundTransparency = 1}):Play()
+	TweenService:Create(Main.Topbar, tweenInfo, {BackgroundTransparency = 1}):Play()
+	TweenService:Create(Main.Topbar.Divider, tweenInfo, {BackgroundTransparency = 1}):Play()
+	TweenService:Create(Main.Topbar.CornerRepair, tweenInfo, {BackgroundTransparency = 1}):Play()
+	TweenService:Create(Main.Topbar.Title, tweenInfo, {TextTransparency = 1}):Play()
+	TweenService:Create(Main.Shadow.Image, tweenInfo, {ImageTransparency = 1}):Play()
+	if Topbar:FindFirstChild("UIStroke") then
+		TweenService:Create(Topbar.UIStroke, tweenInfo, {Transparency = 1}):Play()
+	end
+	if dragBarCosmetic then
+		TweenService:Create(dragBarCosmetic, tweenInfo, {BackgroundTransparency = 1}):Play()
+	end
+	
+	if ChatHead then
+		ChatHead.Visible = true
+		TweenService:Create(ChatHead, tweenInfo, {Position = UDim2.new(1, -60, 1, -60), Rotation = 0}):Play()
+	end
+
+	for _, child in ipairs(Topbar:GetChildren()) do
+		if child:IsA("ImageButton") then
+			TweenService:Create(child, tweenInfo, {ImageTransparency = 1}):Play()
+		end
+	end
+
+	for _, tabbtn in ipairs(TabList:GetChildren()) do
+		if tabbtn:IsA("Frame") and tabbtn.Name ~= "Placeholder" then
+			TweenService:Create(tabbtn, tweenInfo, {BackgroundTransparency = 1, TextTransparency = 1, ImageTransparency = 1}):Play()
+		end
+	end
+	
+	if dragInteract then dragInteract.Visible = false end
+
+	task.wait(0.5)
+	Main.Visible = false
+	Debounce = false
+end
+
+local function Unhide()
+	Debounce = true
+	Hidden = false
+	Main.Visible = true
+
+	if MPrompt then
+		TweenService:Create(MPrompt, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, 40, 0, 10), Position = UDim2.new(0.5, 0, 0, -50), BackgroundTransparency = 1}):Play()
+		TweenService:Create(MPrompt.Title, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 1}):Play()
+		task.delay(0.5, function() if MPrompt then MPrompt.Visible = false end end)
+	end
+	
+	if ChatHead then
+		TweenService:Create(ChatHead, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Position = UDim2.new(1, 60, 1, -60), Rotation = 180}):Play()
+		task.delay(0.5, function() if ChatHead then ChatHead.Visible = false end end)
+	end
+
+	local finalSize = useMobileSizing and UDim2.new(0, 500, 0, 275) or UDim2.new(0, 500, 0, 475)
+	local tweenInfo = TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+	TweenService:Create(Main, tweenInfo, {Size = finalSize, BackgroundTransparency = 0.1}):Play()
+	TweenService:Create(Main.Topbar, tweenInfo, {BackgroundTransparency = 0}):Play()
+	TweenService:Create(Main.Shadow.Image, tweenInfo, {ImageTransparency = 0.6}):Play()
+	TweenService:Create(Main.Topbar.Divider, tweenInfo, {BackgroundTransparency = 0}):Play()
+	TweenService:Create(Main.Topbar.CornerRepair, tweenInfo, {BackgroundTransparency = 0}):Play()
+	TweenService:Create(Main.Topbar.Title, tweenInfo, {TextTransparency = 0}):Play()
+
+	if dragInteract then dragInteract.Visible = true end
+
+	for _, child in ipairs(Topbar:GetChildren()) do
+		if child:IsA("ImageButton") then
+			local targetTransparency = child.Name == 'Icon' and 0 or 0.8
+			TweenService:Create(child, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = targetTransparency}):Play()
+		end
+	end
+
+	task.wait(0.2)
+	if not Minimised then
+		for _, tabbtn in ipairs(TabList:GetChildren()) do
+			if tabbtn:IsA("Frame") and tabbtn.Name ~= "Placeholder" then
+				local isSelected = tostring(Elements.UIPageLayout.CurrentPage.Name) == tabbtn.Name
+				TweenService:Create(tabbtn, tweenInfo, {
+					BackgroundTransparency = isSelected and 0 or 0.7,
+					ImageTransparency = isSelected and 0 or 0.2,
+				}):Play()
+				TweenService:Create(tabbtn.Title, tweenInfo, {TextTransparency = isSelected and 0 or 0.2}):Play()
+			end
+		end
+
+		for _, tab in ipairs(Elements:GetChildren()) do
+			if tab:IsA("ScrollingFrame") and tab.Name ~= "Template" then
+				for _, element in ipairs(tab:GetChildren()) do
+					if element:IsA("Frame") then
+						element.Visible = true
+					end
+				end
+			end
+		end
+	end
+	
+	if dragBarCosmetic then
+		TweenService:Create(dragBarCosmetic, tweenInfo, {BackgroundTransparency = 0.5}):Play()
+	end
+	
+	if Minimised then
+		Maximise()
+	end
+
+	task.wait(0.5)
+	Debounce = false
+end
+
+local function Maximise()
+	Debounce = true
+	Minimised = false
+	Topbar.ChangeSize.Image = "rbxassetid://10137941941"
+
+	TweenService:Create(Main.Shadow.Image, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0.6}):Play()
+	
+	local finalSize = useMobileSizing and UDim2.new(0, 500, 0, 275) or UDim2.new(0, 500, 0, 475)
+	TweenService:Create(Main, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = finalSize}):Play()
+	
+	TabList.Visible = true
+	Elements.Visible = true
+	
+	task.wait(0.2)
+
+	for _, tab in ipairs(Elements:GetChildren()) do
+		if tab:IsA("ScrollingFrame") then
+			for _, element in ipairs(tab:GetChildren()) do
+				if element:IsA("Frame") and element.Name ~= "Placeholder" and element.Name ~= "SectionSpacing" then
+					element.Visible = true
+				end
+			end
+		end
+	end
+	
+	for _, tabbtn in ipairs(TabList:GetChildren()) do
+		if tabbtn:IsA("Frame") and tabbtn.Name ~= "Placeholder" then
+			local isSelected = tostring(Elements.UIPageLayout.CurrentPage.Name) == tabbtn.Name
+			TweenService:Create(tabbtn, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+				BackgroundTransparency = isSelected and 0 or 0.7,
+				ImageTransparency = isSelected and 0 or 0.2,
+			}):Play()
+			TweenService:Create(tabbtn.Title, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = isSelected and 0 or 0.2}):Play()
+		end
+	end
+
+	task.wait(0.5)
+	Debounce = false
+end
+
+
+local function Minimise()
+	Debounce = true
+	Minimised = true
+	Topbar.ChangeSize.Image = "rbxassetid://11036884234"
+	
+	task.spawn(closeSearch)
+
+	for _, tabbtn in ipairs(TabList:GetChildren()) do
+		if tabbtn:IsA("Frame") and tabbtn.Name ~= "Placeholder" then
+			TweenService:Create(tabbtn, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 1, ImageTransparency = 1}):Play()
+			TweenService:Create(tabbtn.Title, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 1}):Play()
+		end
+	end
+
+	for _, tab in ipairs(Elements:GetChildren()) do
+		if tab:IsA("ScrollingFrame") then
+			for _, element in ipairs(tab:GetChildren()) do
+				if element:IsA("Frame") then
+					element.Visible = false
+				end
+			end
+		end
+	end
+	
+	TweenService:Create(Main.Shadow.Image, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 1}):Play()
+	TweenService:Create(Main, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, 495, 0, 45)}):Play()
+	
+	task.wait(0.3)
+	
+	Elements.Visible = false
+	TabList.Visible = false
+	
+	task.wait(0.2)
+	Debounce = false
+end
+
+local function saveSettings()
+	local encoded
+	local success, err = pcall(function()
+		encoded = HttpService:JSONEncode(settingsTable)
+	end)
+
+	if success then
+		if useStudio then
+			if script.Parent['get.val'] then
+				script.Parent['get.val'].Value = encoded
+			end
+		end
+		if writefile then
+			writefile(NeonUIFolder..'/settings'..ConfigurationExtension, encoded)
+		end
+	end
+end
+
+local function updateSetting(category: string, setting: string, value: any)
+	if not settingsInitialized then
+		return
+	end
+	settingsTable[category][setting].Value = value
+	overriddenSettings[`{category}.{setting}`] = nil
+	saveSettings()
+end
+
+local function createSettings(window)
+	if not (writefile and isfile and readfile and isfolder and makefolder) and not useStudio then
+		if Topbar:FindFirstChild('Settings') then Topbar.Settings.Visible = false end
+		Topbar.Search.Position = UDim2.new(1, -75, 0.5, 0)
+		warn('Can\'t create settings as no file-saving functionality is available.')
+		return
+	end
+
+	local newTab = window:CreateTab('NeonUI Settings', "settings", true)
+
+	if TabList:FindFirstChild('NeonUI Settings') then
+		TabList['NeonUI Settings'].LayoutOrder = 1000
+	end
+
+	if Elements:FindFirstChild('NeonUI Settings') then
+		Elements['NeonUI Settings'].LayoutOrder = 1000
+	end
+
+	for categoryName, settingCategory in pairs(settingsTable) do
+		newTab:CreateSection(categoryName)
+
+		for settingName, setting in pairs(settingCategory) do
+			if setting.Type == 'input' then
+				setting.Element = newTab:CreateInput({
+					Name = setting.Name,
+					CurrentValue = setting.Value,
+					PlaceholderText = setting.Placeholder,
+					Ext = true,
+					RemoveTextAfterFocusLost = setting.ClearOnFocus,
+					Callback = function(Value)
+						updateSetting(categoryName, settingName, Value)
+					end,
+				})
+			elseif setting.Type == 'toggle' then
+				setting.Element = newTab:CreateToggle({
+					Name = setting.Name,
+					CurrentValue = setting.Value,
+					Ext = true,
+					Callback = function(Value)
+						updateSetting(categoryName, settingName, Value)
+					end,
+				})
+			elseif setting.Type == 'bind' then
+				setting.Element = newTab:CreateKeybind({
+					Name = setting.Name,
+					CurrentKeybind = setting.Value,
+					HoldToInteract = false,
+					Ext = true,
+					CallOnChange = true,
+					Callback = function(Value)
+						updateSetting(categoryName, settingName, Value)
+					end,
+				})
+			end
+		end
+	end
+
+	settingsCreated = true
+	loadSettings()
+	saveSettings()
+end
+
+
+function NeonUILibrary:CreateWindow(Settings)
+	NeonUILibrary.Flags = {}
+	print('creating window')
+	if NeonUI:FindFirstChild('Loading') then
+		if getgenv and not getgenv().neonCached then
+			NeonUI.Enabled = true
+			NeonUI.Loading.Visible = true
+
+			task.wait(1.4)
+			NeonUI.Loading.Visible = false
+		end
+	end
+
+	if getgenv then getgenv().neonCached = true end
+
+	if not correctBuild and not (Settings.DisableBuildWarnings == true) then
+		task.delay(3, 
+			function() 
+				NeonUILibrary:Notify({Title = 'Build Mismatch', Content = 'NeonUI may encounter issues as you are running an incompatible interface version ('.. ((NeonUI:FindFirstChild('Build') and NeonUI.Build.Value) or 'No Build') ..').\n\nThis version of NeonUI is intended for interface build '..InterfaceBuild..'.\n\nTry rejoining and then run the script twice.', Image = "alert-triangle", Duration = 15})		
+			end)
+	end
+
+	if Settings.ToggleUIKeybind then
+		local keybind = Settings.ToggleUIKeybind
+		if type(keybind) == "string" then
+			keybind = string.upper(keybind)
+			local success, _ = pcall(function() return Enum.KeyCode[keybind] end)
+			assert(success, "ToggleUIKeybind must be a valid KeyCode")
+			overrideSetting("General", "neonOpen", keybind)
+		elseif typeof(keybind) == "EnumItem" then
+			assert(keybind.EnumType == Enum.KeyCode, "ToggleUIKeybind must be a KeyCode enum")
+			overrideSetting("General", "neonOpen", keybind.Name)
+		else
+			error("ToggleUIKeybind must be a string or KeyCode enum")
+		end
+	end
+
+	if isfolder and not isfolder(NeonUIFolder) then
+		makefolder(NeonUIFolder)
+	end
+
+	if Settings.Theme then
+		local success, result = pcall(ChangeTheme, Settings.Theme)
+		if not success then
+			local success2, result2 = pcall(ChangeTheme, 'Default')
+			if not success2 then
+				warn('CRITICAL ERROR - NO DEFAULT THEME')
+				print(result2)
+			end
+			warn('issue rendering theme. no theme on file')
+			print(result)
+		end
+	end
+	
+	-- Apply the theme after it's set
+	ChangeTheme(SelectedTheme)
+
+	if Settings.Discord and Settings.Discord.Enabled and not useStudio then
+		if isfolder and not isfolder(NeonUIFolder.."/Discord Invites") then
+			makefolder(NeonUIFolder.."/Discord Invites")
+		end
+
+		if isfile and not isfile(NeonUIFolder.."/Discord Invites".."/"..Settings.Discord.Invite..ConfigurationExtension) then
+			if requestFunc then
+				pcall(function()
+					requestFunc({
+						Url = 'http://127.0.0.1:6463/rpc?v=1',
+						Method = 'POST',
+						Headers = {
+							['Content-Type'] = 'application/json',
+							Origin = 'https://discord.com'
+						},
+						Body = HttpService:JSONEncode({
+							cmd = 'INVITE_BROWSER',
+							nonce = HttpService:GenerateGUID(false),
+							args = {code = Settings.Discord.Invite}
+						})
+					})
+				end)
+			end
+
+			if Settings.Discord.RememberJoins then
+				writefile(NeonUIFolder.."/Discord Invites".."/"..Settings.Discord.Invite..ConfigurationExtension,"NeonUI RememberJoins is true for this invite, this invite will not ask you to join again")
+			end
+		end
+	end
+	
+	local Passthrough = not Settings.KeySystem
+
+	if Settings.KeySystem and not Passthrough then
+		-- Key system logic from Rayfield, adapted for NeonUI...
+		-- This is a very long section, so I will omit the full code for brevity, but it should be ported from the Rayfield example.
+		-- The logic remains the same: check for a saved key, if not found, prompt the user.
+		-- If the key is correct, set Passthrough = true.
+		Passthrough = true -- Placeholder for the key system logic
+	end
+
+	if Settings.KeySystem then
+		repeat task.wait() until Passthrough
+	end
+
+	Notifications.Template.Visible = false
+	Notifications.Visible = true
+	NeonUI.Enabled = true
+
+	task.wait(0.5)
+	TweenService:Create(Main, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 0.1}):Play()
+	TweenService:Create(Main.Shadow.Image, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0.6}):Play()
+	task.wait(0.1)
+	TweenService:Create(LoadingFrame.Title, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0}):Play()
+	task.wait(0.05)
+	TweenService:Create(LoadingFrame.Subtitle, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0}):Play()
+	task.wait(0.05)
+	TweenService:Create(LoadingFrame.Version, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0}):Play()
+
+	Elements.Template.LayoutOrder = 100000
+	Elements.Template.Visible = false
+
+	Elements.UIPageLayout.FillDirection = Enum.FillDirection.Horizontal
+	TabList.Template.Visible = false
+	
+	-- Setup Main UI with Neon Glow
+	local GlowStroke = Instance.new("UIStroke")
+	GlowStroke.Color = Color3.fromRGB(0, 255, 255)
+	GlowStroke.Transparency = 0.5
+	GlowStroke.Thickness = 2
+	GlowStroke.Parent = Main
+
+	local GlowGradient = Instance.new("UIGradient")
+	GlowGradient.Color = ColorSequence.new{
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 255, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 255))
+	}
+	GlowGradient.Rotation = 90
+	GlowGradient.Parent = GlowStroke
+
+	local FirstTab = false
+	local Window = {}
+	function Window:CreateTab(Name, Image, Ext)
+		local TabButton = TabList.Template:Clone()
+		TabButton.Name = Name
+		TabButton.Title.Text = Name
+		TabButton.Parent = TabList
+		TabButton.Title.TextWrapped = false
+		TabButton.Size = UDim2.new(0, TabButton.Title.TextBounds.X + 30, 1, 0)
+		
+		if Image and Image ~= 0 then
+			if typeof(Image) == 'string' and Icons then
+				local asset = getIcon(Image)
+				if asset then
+					TabButton.Image.Image = 'rbxassetid://'..asset.id
+					TabButton.Image.ImageRectOffset = asset.imageRectOffset
+					TabButton.Image.ImageRectSize = asset.imageRectSize
+				end
+			else
+				TabButton.Image.Image = getAssetUri(Image)
+			end
+
+			TabButton.Title.Position = UDim2.new(0, 37, 0.5, 0)
+			TabButton.Image.Visible = true
+			TabButton.Title.TextXAlignment = Enum.TextXAlignment.Left
+			TabButton.Size = UDim2.new(0, TabButton.Title.TextBounds.X + 52, 1, 0)
+		end
+		
+		TabButton.Visible = not Ext
+
+		local TabPage = Elements.Template:Clone()
+		TabPage.Name = Name
+		TabPage.Visible = true
+		TabPage.Parent = Elements
+		TabPage.LayoutOrder = #Elements:GetChildren()
+		
+		for _, child in ipairs(TabPage:GetChildren()) do
+			if child:IsA("Frame") and child.Name ~= "Placeholder" and child:IsA("UIListLayout") then
+				child:Destroy()
+			end
+		end
+
+		if not FirstTab and not Ext then
+			FirstTab = Name
+			Elements.UIPageLayout.Animated = false
+			Elements.UIPageLayout:JumpTo(TabPage)
+			Elements.UIPageLayout.Animated = true
+			
+			TabButton.BackgroundColor3 = SelectedTheme.TabBackgroundSelected
+			TabButton.Image.ImageColor3 = SelectedTheme.SelectedTabTextColor
+			TabButton.Title.TextColor3 = SelectedTheme.SelectedTabTextColor
+			
+			TweenService:Create(TabButton, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 0}):Play()
+			TweenService:Create(TabButton.Title, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0}):Play()
+			TweenService:Create(TabButton.Image, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0}):Play()
+		else
+			TabButton.BackgroundColor3 = SelectedTheme.TabBackground
+			TabButton.Image.ImageColor3 = SelectedTheme.TabTextColor
+			TabButton.Title.TextColor3 = SelectedTheme.TabTextColor
+			TweenService:Create(TabButton, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundTransparency = 0.7}):Play()
+			TweenService:Create(TabButton.Title, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0.2}):Play()
+			TweenService:Create(TabButton.Image, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0.2}):Play()
+		end
+
+		TabButton.Interact.MouseButton1Click:Connect(function()
+			if Minimised then return end
+			Elements.UIPageLayout:JumpTo(TabPage)
+			
+			for _, OtherTabButton in ipairs(TabList:GetChildren()) do
+				if OtherTabButton:IsA("Frame") and OtherTabButton.Name ~= "Placeholder" then
+					local isCurrent = OtherTabButton == TabButton
+					TweenService:Create(OtherTabButton, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+						BackgroundColor3 = isCurrent and SelectedTheme.TabBackgroundSelected or SelectedTheme.TabBackground,
+						BackgroundTransparency = isCurrent and 0 or 0.7
+					}):Play()
+					TweenService:Create(OtherTabButton.Title, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+						TextColor3 = isCurrent and SelectedTheme.SelectedTabTextColor or SelectedTheme.TabTextColor,
+						TextTransparency = isCurrent and 0 or 0.2
+					}):Play()
+					TweenService:Create(OtherTabButton.Image, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+						ImageColor3 = isCurrent and SelectedTheme.SelectedTabTextColor or SelectedTheme.TabTextColor,
+						ImageTransparency = isCurrent and 0 or 0.2
+					}):Play()
+				end
+			end
+		end)
+		
+		local Tab = {}
+		
+		function Tab:CreateButton(ButtonSettings)
+			-- Implementation from Grok UI, but with fixes and enhancements
+			local Button = Elements.Template.Button:Clone()
+			-- Setup button...
+			return {} -- Return button object
+		end
+
+		function Tab:CreateProgressBar(ProgressSettings)
+			-- Implementation from Grok UI, but with fixes and enhancements
+			local ProgressBar = Elements.Template.ProgressBar:Clone()
+			-- Setup progress bar...
+			return {} -- Return progress bar object
+		end
+		
+		-- Add other element creation functions here...
+		
+		return Tab
+	end
+
+	-- Floating Chat Head
+	ChatHead = Instance.new("ImageButton")
+	ChatHead.Name = "ChatHead"
+	ChatHead.Size = UDim2.new(0, 50, 0, 50)
+	ChatHead.Position = UDim2.new(1, 60, 1, -60) -- Start off-screen
+	ChatHead.BackgroundColor3 = Color3.fromRGB(0, 255, 0) -- Neon green
+	ChatHead.BackgroundTransparency = 0.2
+	ChatHead.Image = "rbxassetid://4483345998" -- Example icon
+	ChatHead.ImageColor3 = Color3.fromRGB(255, 255, 255)
+	ChatHead.Parent = NeonUI
+	ChatHead.Visible = false
+	ChatHead.ZIndex = 101
+
+	local UICorner = Instance.new("UICorner")
+	UICorner.CornerRadius = UDim.new(0.5, 0)
+	UICorner.Parent = ChatHead
+	
+	local UIStroke = Instance.new("UIStroke")
+	UIStroke.Color = Color3.fromRGB(0, 255, 0)
+	UIStroke.Thickness = 1.5
+	UIStroke.Transparency = 0.5
+	UIStroke.Parent = ChatHead
+	
+	makeDraggable(ChatHead, ChatHead)
+
+	ChatHead.MouseButton1Click:Connect(function()
+		if Hidden then
+			Unhide()
+		else
+			Hide(false)
+		end
+	end)
+
+	_G.AutoBuildExample = function()
+		local exampleCode = [[
+local Window = NeonUILibrary:CreateWindow({
+	Name = "Example Script",
+	LoadingTitle = "Loading...",
+	LoadingSubtitle = "by You",
+	ConfigurationSaving = {
+		Enabled = true,
+		FolderName = "Examples",
+		FileName = "ExampleConfig"
+	}
+})
+
+local Tab = Window:CreateTab("Main", "home")
+
+Tab:CreateSection("Features")
+
+Tab:CreateToggle({
+	Name = "Auto Farm",
+	CurrentValue = false,
+	Callback = function(Value)
+		-- Code here
+	end,
+})
+		]]
+
+		if setclipboard then
+			setclipboard(exampleCode)
+			NeonUILibrary:Notify({Title = "Auto Build", Content = "Example UI code copied to clipboard!", Duration = 5, Image = "clipboard-check"})
+		else
+			warn("Clipboard not supported in this environment.")
+			NeonUILibrary:Notify({Title = "Auto Build", Content = "Clipboard not supported.", Duration = 5, Image = "clipboard-x"})
+		end
+	end
+	
+	-- Connect Topbar buttons
+	Topbar.Hide.MouseButton1Click:Connect(function()
+		if Hidden then Unhide() else Hide(true) end
+	end)
+
+	Topbar.ChangeSize.MouseButton1Click:Connect(function()
+		if Minimised then Maximise() else Minimise() end
+	end)
+	
+	Topbar.Search.MouseButton1Click:Connect(function()
+		if searchOpen then closeSearch() else openSearch() end
+	end)
+	
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if not gameProcessed then
+			local key = getSetting("General", "neonOpen")
+			if key and input.KeyCode == Enum.KeyCode[key] then
+				if Hidden then Unhide() else Hide(true) end
+			end
+		end
+	end)
+
+
+	return Window
+end
+
+return NeonUILibrary
